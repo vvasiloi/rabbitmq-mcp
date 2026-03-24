@@ -11,7 +11,7 @@ function registerTools(server: McpServer) {
     server.tool(
       tool.name,
       tool.description,
-      tool.params && tool.params instanceof z.ZodObject ? tool.params.shape : {},
+      tool.params instanceof z.ZodObject ? tool.params.shape : (tool.params || {}),
       tool.annotations,
       tool.handler
     )
