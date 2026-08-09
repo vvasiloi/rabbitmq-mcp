@@ -3,22 +3,9 @@ import { mockRabbitHttpRequest, setupClientMock } from '../mocks.js'
 await setupClientMock()
 
 const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
-const { z } = await import('zod')
-const allTools = await import('../../../dist/tools/index.js')
-
-// Replicate the registerTools logic from index.ts
-function registerTools(server) {
-  const tools = Object.values(allTools).flat()
-  for (const tool of tools) {
-    server.tool(
-      tool.name,
-      tool.description,
-      tool.params instanceof z.ZodObject ? tool.params.shape : (tool.params || {}),
-      tool.annotations,
-      tool.handler
-    )
-  }
-}
+const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+const { registerTools } = await import('../../../dist/register-tools.js')
 
 describe('registerTools', () => {
   let server
@@ -34,6 +21,24 @@ describe('registerTools', () => {
   it('registers all tools without error', () => {
     const toolNames = Object.keys(server._registeredTools)
     expect(toolNames.length).toBeGreaterThan(0)
+  })
+
+  it('every registered tool has a function callback', () => {
+    // Parameterless tools used to register their annotations object in the
+    // callback slot (SDK overload sniffing can't tell {} from annotations),
+    // so invoking them threw "cb is not a function".
+    for (const [name, tool] of Object.entries(server._registeredTools)) {
+      expect({ name, cb: typeof tool.callback }).toEqual({ name, cb: 'function' })
+    }
+  })
+
+  it('every tool keeps its annotations', () => {
+    const sourceTools = Object.values(server._registeredTools)
+    expect(sourceTools.length).toBeGreaterThan(0)
+    // Spot-check a parameterless tool (the previously broken class) and a
+    // parameterized one.
+    expect(server._registeredTools['list-vhosts'].annotations?.title).toBe('List Vhosts')
+    expect(server._registeredTools['get-queue'].annotations?.title).toBe('Get Queue Details')
   })
 
   describe('tool schemas expose required parameters', () => {
@@ -84,5 +89,24 @@ describe('registerTools', () => {
         }
       })
     }
+  })
+
+  describe('invocation through a connected client', () => {
+    it('list-vhosts (parameterless) returns the handler result', async () => {
+      mockRabbitHttpRequest.mockResolvedValueOnce([{ name: '/' }])
+
+      const client = new Client({ name: 'test-client', version: '0.0.1' })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      await Promise.all([
+        client.connect(clientTransport),
+        server.connect(serverTransport),
+      ])
+
+      const result = await client.callTool({ name: 'list-vhosts', arguments: {} })
+
+      expect(result.isError).toBeFalsy()
+      expect(result.content[0].text).toContain('"name": "/"')
+      await client.close()
+    })
   })
 })
